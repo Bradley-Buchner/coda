@@ -97,9 +97,11 @@ class ChampsPromptedIcd11Agent(ChampsPromptedInferenceAgent):
     rank_codes, whose response may give the chain of codes from the top
     underlying cause to death, drawn from chain_labels.
     A question selector, when given, chooses the follow-up questions
-    instead of the LLM.
+    instead of the LLM. coding_system names the codes' system in the causes
+    returned, so a subclass can rank the codes of another system.
     """
 
+    coding_system = "icd11"
     diagnosis_standard = read_prompt("icd11/diagnosis_standard.txt")
     clinical_guidance = read_prompt("icd11/clinical_guidance.txt")
     age_group_limits = AGE_GROUP_LIMITS
@@ -131,8 +133,8 @@ class ChampsPromptedIcd11Agent(ChampsPromptedInferenceAgent):
         """Rank ICD-11 codes for the case and return them as causes."""
         group = age_group(self.metadata.profile, self.age_group_limits)
         labels = self.allowed_labels(group)
-        logger.info("Ranking ICD-11 codes for age group %s (%d codes)",
-                    group or "unknown", len(labels))
+        logger.info("Ranking %s codes for age group %s (%d codes)",
+                    self.coding_system, group or "unknown", len(labels))
         try:
             ranks, reasoning = await self.rank_codes(chunk_id, labels, group)
         except LLMCallFailed as e:
@@ -140,11 +142,12 @@ class ChampsPromptedIcd11Agent(ChampsPromptedInferenceAgent):
         causes = {}
         for i in range(1, NUM_RANKS + 1):
             code = ranks.get(f"rank_{i}_code")
-            if code not in labels or f"icd11:{code}" in causes:
+            key = f"{self.coding_system}:{code}"
+            if code not in labels or key in causes:
                 continue
-            causes[f"icd11:{code}"] = {
+            causes[key] = {
                 "name": labels[code],
-                "identifiers": {"icd11": code},
+                "identifiers": {self.coding_system: code},
                 "score": float(ranks.get(f"rank_{i}_prob", 0.0)),
             }
         causes = normalize_scores(causes)
@@ -191,13 +194,13 @@ class ChampsPromptedIcd11Agent(ChampsPromptedInferenceAgent):
         top = next(iter(causes.values()))
         chain = [{"name": top["name"], "identifiers": top["identifiers"]}]
         # Codes sharing a stem, e.g. 1F40.0 and 1F40.Y, are one disease
-        seen = {top["identifiers"]["icd11"].split(".")[0]}
+        seen = {top["identifiers"][self.coding_system].split(".")[0]}
         for code in codes:
             stem = code.split(".")[0]
             if code in self.chain_labels and stem not in seen:
                 seen.add(stem)
                 chain.append({"name": self.chain_labels[code],
-                              "identifiers": {"icd11": code}})
+                              "identifiers": {self.coding_system: code}})
         return chain
 
     def allowed_labels(self, group):
@@ -242,7 +245,7 @@ class ChampsPromptedIcd11SinglePassAgent(ChampsPromptedIcd11Agent):
             system_prompt=system_prompt,
             user_prompt=self.build_user_prompt(),
             schema=schema,
-            schema_name="champs_icd11_classification",
+            schema_name=f"champs_{self.coding_system}_classification",
             temperature=0,
         )
         return response, response.get("reasoning", "")
@@ -285,7 +288,7 @@ class ChampsPromptedIcd11TwoPassAgent(ChampsPromptedIcd11Agent):
                                            labels, group),
             schema=object_schema({**rank_properties(sorted(labels)),
                                   "questions": self.question_schema}),
-            schema_name="champs_icd11_codes",
+            schema_name=f"champs_{self.coding_system}_codes",
             temperature=self.PASS2_TEMPERATURE,
         )
         return response, clinical_assessment(assessment)

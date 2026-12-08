@@ -33,6 +33,9 @@ sys.path.insert(0, str(HERE.parents[1] / "src"))
 # The folder of cases.json and chain_cases.json, as in run_benchmark.py
 CASES_DIR = (HERE.parents[1] / os.environ["TOG_CASES"]).resolve() \
     if os.environ.get("TOG_CASES") else HERE
+# Adult rankings keep up to 5 causes, so their tables add top-5 accuracy
+ADULT = json.loads((CASES_DIR / "chain_cases.json").read_text()) \
+    .get("cohort") == "adult"
 
 from coda.inference.tog.reasoning import (
     check_step,
@@ -93,6 +96,13 @@ def top(prediction):
     return next(iter(prediction), "-")
 
 
+def in_top(prediction, label, k):
+    """Return whether the label is among the k most likely causes, with a
+    probability above 0.
+    """
+    return label in list(prediction)[:k] and prediction[label] > 0
+
+
 def loss(prediction, label):
     return -math.log(max(prediction.get(label, 0), FLOOR))
 
@@ -137,7 +147,9 @@ def arm_metrics(arm, predictions, baseline, labels, lenient):
     metrics = {
         "n": len(cases),
         "top1": sum(right.values()) / len(cases),
-        "top3": sum(predictions[c].get(labels[c], 0) > 0 for c in cases)
+        "top3": sum(in_top(predictions[c], labels[c], 3) for c in cases)
+        / len(cases),
+        "top5": sum(in_top(predictions[c], labels[c], 5) for c in cases)
         / len(cases),
         "lenient_top1": sum(top(predictions[c]) in
                             [labels[c], *lenient.get(labels[c], [])]
@@ -641,7 +653,8 @@ def show_arms(arms, columns):
 
 
 def show_set(set_name, results):
-    main_columns = ("n", "top1", "top3", "lenient_top1", "log_loss", "csmf",
+    main_columns = ("n", "top1", "top3", *(("top5",) if ADULT else ()),
+                    "lenient_top1", "log_loss", "csmf",
                     "rescues", "harms", "mcnemar_p", "changed_top",
                     "mean_move", "confidence_right", "confidence_wrong")
     print(f"\n{'=' * 60}\n{set_name.upper()}"

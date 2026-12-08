@@ -16,7 +16,7 @@ For each step:
 - basis: the ids of the items the step rests on, and "narrative" if it rests on the case. Cite only ids listed under KG EVIDENCE.
 - quote: if basis includes "narrative", the words of the case it rests on, copied exactly; else "".
 
-Rank up to 3 causes from this list: {allowed_causes}.
+Rank up to {max_causes} causes from this list: {allowed_causes}.
 The true cause will likely be among the first opinion's proposed candidates, especially if the narrative is detailed and descriptive; but you may choose another listed cause if the evidence points to it. In your final answer, give calibrated probabilities that sum to about 1.
 
 Before setting any probability, fill candidate_updates. Give an entry for every candidate and for any cause you add. Compare the evidence with the cause's first-opinion probability and choose a direction: 'up' if specific evidence should raise it, 'down' if specific evidence should lower it, and 'no_change' if nothing justifies moving it. In evidence, name what justifies that direction, or say that nothing does. A cause's overall strength is not a reason to move it: a likely cause can go down, and an unlikely cause can go up. Then set the probabilities in top_causes to match these directions. A no_change cause keeps its first-opinion probability.

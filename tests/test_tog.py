@@ -3,11 +3,17 @@ import pytest
 
 from coda.inference.champs_prompted.base_agent import LLMCallFailed
 from coda.inference.tog import (
+    AdultToGBackwardIcd10Agent,
+    AdultToGReasoningIcd10Agent,
     ToGBackwardIcd10Agent,
     ToGFindingsIcd10Agent,
     ToGReasoningIcd10Agent,
 )
-from coda.inference.tog.agent import REASONING_SCHEMA
+from coda.inference.tog.agent import (
+    RANKING_PROMPT,
+    RANKING_SCHEMA,
+    REASONING_SCHEMA,
+)
 from coda.inference.tog.backward import (
     MAX_HOPS,
     check_findings,
@@ -494,3 +500,71 @@ async def test_reasoning_arms_differ_only_in_the_kg_items(kg):
     assert NO_EVIDENCE in control["user_prompt"]
     assert control["user_prompt"].split("## KG EVIDENCE")[0] == \
         shown["user_prompt"].split("## KG EVIDENCE")[0]
+
+
+ADULT_FIRST_OPINION = {"reasoning": "Fever.", "questions": ["q1", "q2", "q3"],
+                       "chain": [],
+                       "rank_1_code": "B54", "rank_1_prob": 0.5,
+                       "rank_2_code": "J22", "rank_2_prob": 0.2,
+                       "rank_3_code": "I64", "rank_3_prob": 0.1,
+                       "rank_4_code": "A16", "rank_4_prob": 0.1,
+                       "rank_5_code": "B24", "rank_5_prob": 0.1}
+ADULT_FINAL_RANKING = {
+    "reasoning": "Fever fits malaria.", "candidate_updates": [],
+    "cited_facts": [], "cited_findings": [],
+    "reasoning_steps": [{"claim": "Fever.", "role": "supports",
+                         "favors": ["Malaria"], "disfavors": [],
+                         "underlying": "Malaria", "basis": ["narrative"],
+                         "quote": "Fever"}],
+    "top_causes": [{"cause_name": name, "probability": p} for name, p in [
+        ("Malaria", 0.6), ("Maternal", 0.1), ("Pneumonia", 0.1),
+        ("TB", 0.1), ("Stroke", 0.05), ("AIDS", 0.05)]]}
+OLDER_MAN = {"profile": {"age": {"value": 70, "unit": "years"},
+                         "sex": "male"}}
+
+
+class AdultFakeLLMClient:
+    """Answers the adult first opinion, then each step with a default."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call_with_schema(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"champs_icd10_classification": ADULT_FIRST_OPINION,
+                "walk_step": {"chosen": [], "reason": ""},
+                "finding_check": {"findings": []},
+                }.get(kwargs["schema_name"], ADULT_FINAL_RANKING)
+
+
+def test_child_ranking_keeps_three_causes():
+    assert "rank up to 3 causes from this list" in RANKING_PROMPT
+    assert RANKING_SCHEMA["properties"]["top_causes"]["maxItems"] == 3
+
+
+@pytest.mark.parametrize("agent_class", [AdultToGBackwardIcd10Agent,
+                                         AdultToGReasoningIcd10Agent])
+@pytest.mark.asyncio
+async def test_adult_agents_rank_adult_causes(agent_class):
+    client = AdultFakeLLMClient()
+    agent = agent_class(client, graph=FakeGraph(), kg=None) \
+        if agent_class is AdultToGReasoningIcd10Agent \
+        else agent_class(client, graph=FakeGraph())
+
+    result = await agent.process_chunk("c1", "Fever.", [], metadata=OLDER_MAN)
+
+    first, final = client.calls[0], client.calls[-1]
+    assert first["schema_name"] == "champs_icd10_classification"
+    assert "Fever." in first["user_prompt"]
+    assert [c["cause"] for c in result["kg_evidence"]["candidates"]] == \
+        ["Malaria", "Pneumonia", "Stroke", "TB", "AIDS"]
+    assert final["schema_name"] == "final_ranking"
+    assert final["schema"]["properties"]["top_causes"]["maxItems"] == 5
+    assert "rank up to 5 causes from this list" in final["system_prompt"].lower()
+    assert "Malaria" in final["system_prompt"]
+    assert "Maternal" not in final["system_prompt"]
+    # Maternal is not allowed for a man, and the sixth cause is cut
+    assert list(result["causes"]) == [
+        "icd10:B54", "icd10:J22", "icd10:A16", "icd10:I64", "icd10:B24"]
+    assert sum(c["score"] for c in result["causes"].values()) == \
+        pytest.approx(1)

@@ -2,6 +2,8 @@ import pytest
 
 from coda.inference.champs_prompted.adult_agent import (
     ADULT_AGE_GROUP_LIMITS,
+    AdultIcd10SinglePassAgent,
+    AdultIcd10TwoPassAgent,
     AdultIcd11SinglePassAgent,
     load_adult_chain_labels,
     load_adult_labels,
@@ -161,3 +163,58 @@ async def test_adult_single_pass_ranks_adult_codes():
     assert chain_enum == sorted(load_adult_chain_labels())
     assert [c["identifiers"]["icd11"] for c in result["chain"]] == \
         ["8B20", "CA71.0", "CB41.0Z"]
+
+
+def test_adult_icd10_labels_by_sex():
+    assert load_adult_labels("female", "icd10")["O95"] == "Maternal"
+    assert "O95" not in load_adult_labels("male", "icd10")
+    assert "C61" not in load_adult_labels("female", "icd10")
+    assert set(load_adult_labels(None, "icd10").values()) == \
+        set(load_adult_labels(None).values())
+
+
+def test_adult_icd10_prompts_ask_for_icd10():
+    for prompt in (AdultIcd10SinglePassAgent.system_prompt,
+                   AdultIcd10TwoPassAgent.pass1_system_prompt,
+                   AdultIcd10TwoPassAgent.pass2_system_prompt,
+                   AdultIcd10TwoPassAgent.pass2_instruction):
+        assert "ICD-11" not in prompt
+    assert "ICD-10" in AdultIcd10SinglePassAgent.system_prompt
+    assert AdultIcd10SinglePassAgent.system_prompt == \
+        AdultIcd11SinglePassAgent.system_prompt.replace("ICD-11", "ICD-10")
+
+
+@pytest.mark.asyncio
+async def test_adult_icd10_single_pass_ranks_icd10_codes():
+    client = FakeLLMClient({"rank_1_code": "I64", "rank_1_prob": 1.0,
+                            "chain": ["J18.9", "J96.0"]})
+    agent = AdultIcd10SinglePassAgent(client)
+
+    result = await agent.process_chunk("c1", "He collapsed suddenly.", [],
+                                       metadata=OLDER_MAN)
+
+    [call] = client.calls
+    enum = call["schema"]["properties"]["rank_1_code"]["enum"]
+    assert enum == sorted(load_adult_labels("male", "icd10"))
+    assert "Cardiovascular causes dominate" in call["system_prompt"]
+    assert "ICD-11" not in call["system_prompt"]
+    assert call["schema_name"] == "champs_icd10_classification"
+    assert result["causes"]["icd10:I64"]["name"] == "Stroke"
+    assert result["causes"]["icd10:I64"]["identifiers"] == {"icd10": "I64"}
+    chain_enum = call["schema"]["properties"]["chain"]["items"]["enum"]
+    assert chain_enum == sorted(load_adult_chain_labels("icd10"))
+    assert [c["identifiers"]["icd10"] for c in result["chain"]] == \
+        ["I64", "J18.9", "J96.0"]
+
+
+@pytest.mark.asyncio
+async def test_adult_icd10_two_pass_ranks_icd10_codes():
+    client = FakeLLMClient({"rank_1_code": "B54", "rank_1_prob": 1.0})
+    agent = AdultIcd10TwoPassAgent(client)
+
+    result = await agent.process_chunk("c1", "Fever for days.", [],
+                                       metadata=OLDER_MAN)
+
+    assert all("ICD-11" not in call.get("system_prompt", "")
+               for call in client.calls)
+    assert result["causes"]["icd10:B54"]["name"] == "Malaria"

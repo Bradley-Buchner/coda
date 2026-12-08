@@ -1,0 +1,14 @@
+{
+ "cohort": "adult",
+ "pilot": [],
+ "chain": [],
+ "label_to_check": {},
+ "lenient": {
+  "Acute Myocardial Infarction": [
+   "Other Cardiovascular Diseases"
+  ],
+  "Other Cardiovascular Diseases": [
+   "Acute Myocardial Infarction"
+  ]
+ }
+}

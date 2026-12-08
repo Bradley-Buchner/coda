@@ -28,7 +28,10 @@ fingerprint of the KG files, so arms of different KG versions don't mix.
 
 TOG_CASES names another folder of cases.json, chain_cases.json and, if it has
 a sparse set, cases_sparse.json (default: this folder), e.g. trees_under5 from
-make_trees_cases.py; run_info.json records which.
+make_trees_cases.py; run_info.json records which. If its chain_cases.json says
+"cohort": "adult", as trees_adult's does, the arms run the adult agents
+(AdultToG*Icd10Agent, and AdultIcd10SinglePassAgent for the first-opinion
+repeats), each case with the profile it gives.
 
 A rerun skips saved results, so it can resume. Results with a failed LLM call are
 not saved: they are logged to <out>/failed_calls.jsonl and retried on a rerun. A
@@ -61,8 +64,13 @@ REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from coda.config import settings
+from coda.inference.champs_prompted.adult_agent import AdultIcd10SinglePassAgent
 from coda.inference.champs_prompted.icd10_agent import ChampsPromptedIcd10Agent
 from coda.inference.tog import (
+    AdultToGBackwardIcd10Agent,
+    AdultToGFindingsIcd10Agent,
+    AdultToGReasoningIcd10Agent,
+    AdultToGReasoningWalksIcd10Agent,
     ToGBackwardIcd10Agent,
     ToGFindingsIcd10Agent,
     ToGReasoningIcd10Agent,
@@ -74,6 +82,7 @@ from coda.kg.graph import KGView
 from coda.kg.query import KGQuery, normalize_code
 from coda.kg.sources import KG_BASE
 from coda.llm_api import create_llm_client
+from coda.metadata import Metadata
 
 SETS = ("pilot", "original", "sparse")
 REASON_ARMS = ("reason_none", "reason_kg", "reason_kg_walks", "reason_placebo")
@@ -98,6 +107,15 @@ CASE_FILES = tuple(name for name in ("cases.json", "cases_sparse.json",
                    or (CASES_DIR / name).exists())
 RUN_FILES = (HERE.resolve() / "run_benchmark.py",
              *(CASES_DIR / name for name in CASE_FILES))
+ADULT = json.loads((CASES_DIR / "chain_cases.json").read_text()) \
+    .get("cohort") == "adult"
+# The agent classes: full, findings_look, reasoning, reasoning with walks, and
+# first opinion
+AGENTS = (AdultToGBackwardIcd10Agent, AdultToGFindingsIcd10Agent,
+          AdultToGReasoningIcd10Agent, AdultToGReasoningWalksIcd10Agent,
+          AdultIcd10SinglePassAgent) if ADULT else \
+    (ToGBackwardIcd10Agent, ToGFindingsIcd10Agent, ToGReasoningIcd10Agent,
+     ToGReasoningWalksIcd10Agent, ChampsPromptedIcd10Agent)
 
 
 def load_sets():
@@ -276,15 +294,28 @@ async def main():
 
     client = create_llm_client(provider=args.provider, model=args.model)
     graph = KGView()
-    agent = ToGBackwardIcd10Agent(client, graph=graph)
-    findings_agent = ToGFindingsIcd10Agent(client, graph=graph)
+    full_class, findings_class, reason_class, reason_walks_class, base_class \
+        = AGENTS
+    agent = full_class(client, graph=graph)
+    findings_agent = findings_class(client, graph=graph)
     kg = KGQuery()
     reason_agents = {
-        arm: (ToGReasoningWalksIcd10Agent if arm == "reason_kg_walks"
-              else ToGReasoningIcd10Agent)(client, graph=graph, kg=kg)
+        arm: (reason_walks_class if arm == "reason_kg_walks"
+              else reason_class)(client, graph=graph, kg=kg)
         for arm in REASON_ARMS}
-    base = ChampsPromptedIcd10Agent(client)
+    base = base_class(client)
     sets = load_sets()
+
+    def metadata(case):
+        """Return the case's metadata: its profile, if it gives one."""
+        return {"profile": case["profile"]} if "profile" in case else None
+
+    def set_case(case):
+        """Give every agent the case's metadata, which the adult agents'
+        allowed causes follow even in the arms that only replay a call.
+        """
+        for each in (agent, findings_agent, *reason_agents.values(), base):
+            each.metadata = Metadata.from_dict(metadata(case))
 
     async def saved_run(set_name, arm, case, run):
         """Return the saved result of an arm, running it if needed; None if a
@@ -313,13 +344,13 @@ async def main():
     async def run_full(case):
         agent.reset()
         result = await agent.process_chunk(case["case_id"], case["narrative"],
-                                           [])
+                                           [], metadata=metadata(case))
         return result, agent.trace
 
     async def run_first(case):
         base.reset()
         result = await base.process_chunk(case["case_id"], case["narrative"],
-                                          [])
+                                          [], metadata=metadata(case))
         return result, [{"step": "first_opinion", "response": result}]
 
     def case_input(full):
@@ -362,6 +393,7 @@ async def main():
                  if not chosen or c["case_id"] in chosen]
         for number, case in enumerate(cases, 1):
             print(f"{set_name} {number}/{len(cases)}: {case['case_id']}")
+            set_case(case)
             full_path = out / set_name / "full" / f"{case['case_id']}.json"
             if not wanted("full") and not full_path.exists():
                 print("  No saved full result, so skipped")

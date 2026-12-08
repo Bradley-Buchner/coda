@@ -1,6 +1,8 @@
 """Prompted ICD-10 agents that re-rank their causes with KG evidence: backward
 Think-on-Graph (ToG) walks and typical findings, the findings alone, or
 reasoning steps over numbered ACME rules and findings, with or without walks.
+The child agents rank CHAMPS group causes; the adult agents rank the adult
+causes, from the adult ICD-10 agent's first opinion.
 
 The current prototype reads the KG from the exported TSV files. The full agent
 makes up to 12 LLM calls per inference, the findings-only and reasoning agents
@@ -13,6 +15,10 @@ from typing import List
 
 from gilda import Annotation
 
+from coda.inference.champs_prompted.adult_agent import (
+    AdultIcd10SinglePassAgent,
+    load_adult_labels,
+)
 from coda.inference.champs_prompted.base_agent import (
     LLMCallFailed,
     normalize_scores,
@@ -44,10 +50,20 @@ logger = logging.getLogger(__name__)
 
 MAX_CITED = 5  # Facts, and separately findings, the final ranking may cite
 MAX_CAUSES = 3  # Causes in a ranking, as in the first opinion's schema
+ADULT_MAX_CAUSES = 5  # As in the adult first opinion's ranks
 MAX_STEPS = 8  # Reasoning steps of the reasoning agents
+
+
+@cache
+def ranking_prompt(name, causes, max_causes=MAX_CAUSES):
+    """Return a ranking prompt allowing a tuple of causes, up to max_causes."""
+    return read_prompt(name).format(allowed_causes=", ".join(causes),
+                                    max_cited=MAX_CITED,
+                                    max_causes=max_causes)
+
+
 RANKING_PROMPT, FINDINGS_RANKING_PROMPT, REASONING_PROMPT = (
-    read_prompt(name).format(allowed_causes=", ".join(CHAMPS_GROUP_CAUSES),
-                             max_cited=MAX_CITED)
+    ranking_prompt(name, tuple(CHAMPS_GROUP_CAUSES))
     for name in ("final_ranking.txt", "findings_ranking.txt",
                  "kg_reasoning.txt"))
 default_kg = cache(KGQuery)
@@ -120,9 +136,18 @@ REASONING_SCHEMA = {
 }
 
 
-def apply_updates(first_causes, final_causes, updates):
+def with_max_causes(schema, max_causes):
+    """Return a ranking schema whose top_causes allow up to max_causes."""
+    top_causes = {**schema["properties"]["top_causes"],
+                  "maxItems": max_causes}
+    return {**schema, "properties": {**schema["properties"],
+                                     "top_causes": top_causes}}
+
+
+def apply_updates(first_causes, final_causes, updates, max_causes=MAX_CAUSES):
     """Return the final causes, with no_change causes at their first-opinion
-    probabilities and the others rescaled to fill what is left.
+    probabilities and the others rescaled to fill what is left, keeping the
+    max_causes most probable.
     """
     kept = {key: {**cause} for key, cause in first_causes.items()
             if updates.get(cause["name"], {}).get("direction") == "no_change"}
@@ -135,7 +160,7 @@ def apply_updates(first_causes, final_causes, updates):
             cause["score"] = cause["score"] * room / total
     causes = sorted({**kept, **moved}.items(),
                     key=lambda item: item[1]["score"], reverse=True)
-    return normalize_scores(dict(causes[:MAX_CAUSES]))
+    return normalize_scores(dict(causes[:max_causes]))
 
 
 def explain_changes(first_causes, final_causes, updates):
@@ -171,8 +196,9 @@ class ToGBackwardIcd10Agent(ChampsPromptedIcd10Agent):
     """
 
     walks = True
-    ranking_prompt = RANKING_PROMPT
+    ranking_prompt_name = "final_ranking.txt"
     ranking_schema = RANKING_SCHEMA
+    max_causes = MAX_CAUSES
 
     def __init__(self, llm_client, graph: KGView, **kwargs):
         super().__init__(llm_client, **kwargs)
@@ -201,10 +227,21 @@ class ToGBackwardIcd10Agent(ChampsPromptedIcd10Agent):
             schema=schema, schema_name=step, temperature=0)
         return entry["response"]
 
+    @property
+    def ranking_prompt(self):
+        """Return the final ranking's system prompt."""
+        return ranking_prompt(self.ranking_prompt_name,
+                              tuple(self.allowed_causes), self.max_causes)
+
+    async def first_opinion(self, chunk_id, text, annotations):
+        """Return the prompted agent's ranking of the causes."""
+        return await ChampsPromptedIcd10Agent.infer(self, chunk_id, text,
+                                                    annotations)
+
     async def infer(self, chunk_id: str, text: str,
                     annotations: List[Annotation]):
         self.trace = []
-        first_opinion = await super().infer(chunk_id, text, annotations)
+        first_opinion = await self.first_opinion(chunk_id, text, annotations)
         self.trace.append({"step": "first_opinion",
                            "response": first_opinion})
         return await self.rerank(chunk_id, first_opinion,
@@ -278,7 +315,7 @@ class ToGBackwardIcd10Agent(ChampsPromptedIcd10Agent):
         updates = {self._match_cause(update["cause_name"]): update
                    for update in response.get("candidate_updates", [])}
         causes = apply_updates(first_opinion["causes"], ranked["causes"],
-                               updates)
+                               updates, self.max_causes)
         reasoning = " ".join([reasoning, *explain_changes(
             first_opinion["causes"], causes, updates)])
         return {**first_opinion, "causes": causes, "reasoning": reasoning,
@@ -291,7 +328,7 @@ class ToGFindingsIcd10Agent(ToGBackwardIcd10Agent):
     """
 
     walks = False
-    ranking_prompt = FINDINGS_RANKING_PROMPT
+    ranking_prompt_name = "findings_ranking.txt"
     ranking_schema = FINDINGS_RANKING_SCHEMA
 
 
@@ -303,7 +340,7 @@ class ToGReasoningIcd10Agent(ToGBackwardIcd10Agent):
     """
 
     walks = False
-    ranking_prompt = REASONING_PROMPT
+    ranking_prompt_name = "kg_reasoning.txt"
     ranking_schema = REASONING_SCHEMA
 
     def __init__(self, llm_client, graph: KGView, kg: KGQuery = None,
@@ -365,3 +402,69 @@ class ToGReasoningWalksIcd10Agent(ToGReasoningIcd10Agent):
     """
 
     walks = True
+
+
+ADULT_CAUSE_CODES = {name: code for code, name
+                     in load_adult_labels(None, "icd10").items()}
+
+
+class AdultToGMixin:
+    """Adult causes for the ToG agents.
+
+    The first opinion is AdultIcd10SinglePassAgent's, on the same case, and
+    the final ranking may name up to its 5 causes, from the adult causes
+    allowed for the case's sex.
+    """
+
+    allowed_causes = list(ADULT_CAUSE_CODES)
+    cause_codes = ADULT_CAUSE_CODES
+    max_causes = ADULT_MAX_CAUSES
+
+    def __init__(self, llm_client, graph: KGView, **kwargs):
+        super().__init__(llm_client, graph=graph, **kwargs)
+        self.ranking_schema = with_max_causes(self.ranking_schema,
+                                              self.max_causes)
+        self.adult = AdultIcd10SinglePassAgent(
+            llm_client, use_diagnosis_standard=self.use_diagnosis_standard,
+            llm_semaphore=self.llm_semaphore,
+            num_questions=self.num_questions,
+            question_style=self.question_style)
+
+    def case_causes(self):
+        """Return the adult causes allowed for the case's sex."""
+        profile = self.metadata.profile
+        return list(load_adult_labels(profile.sex if profile else None,
+                                      "icd10").values())
+
+    @property
+    def ranking_prompt(self):
+        return ranking_prompt(self.ranking_prompt_name,
+                              tuple(self.case_causes()), self.max_causes)
+
+    def _match_cause(self, cause_name):
+        matched = super()._match_cause(cause_name)
+        return matched if matched in self.case_causes() else None
+
+    async def first_opinion(self, chunk_id, text, annotations):
+        self.adult.dialogue_history = self.dialogue_history
+        self.adult.all_text = self.all_text
+        self.adult.metadata = self.metadata
+        self.adult.clinical_notes = self.clinical_notes
+        return await self.adult.infer(chunk_id, text, annotations)
+
+
+class AdultToGBackwardIcd10Agent(AdultToGMixin, ToGBackwardIcd10Agent):
+    """ToGBackwardIcd10Agent for adult causes."""
+
+
+class AdultToGFindingsIcd10Agent(AdultToGMixin, ToGFindingsIcd10Agent):
+    """ToGFindingsIcd10Agent for adult causes."""
+
+
+class AdultToGReasoningIcd10Agent(AdultToGMixin, ToGReasoningIcd10Agent):
+    """ToGReasoningIcd10Agent for adult causes."""
+
+
+class AdultToGReasoningWalksIcd10Agent(AdultToGMixin,
+                                       ToGReasoningWalksIcd10Agent):
+    """ToGReasoningWalksIcd10Agent for adult causes."""

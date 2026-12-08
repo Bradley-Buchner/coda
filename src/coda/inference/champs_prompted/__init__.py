@@ -9,6 +9,8 @@ from typing import Optional
 from coda.config import settings
 from coda.inference.agent import InferenceAgent
 from coda.inference.champs_prompted.adult_agent import (
+    AdultIcd10SinglePassAgent,
+    AdultIcd10TwoPassAgent,
     AdultIcd11SinglePassAgent,
     AdultIcd11TwoPassAgent,
 )
@@ -25,6 +27,8 @@ from coda.inference.champs_prompted.icd11_agent import (
 )
 
 __all__ = [
+    "AdultIcd10SinglePassAgent",
+    "AdultIcd10TwoPassAgent",
     "AdultIcd11SinglePassAgent",
     "AdultIcd11TwoPassAgent",
     "ChildAdultAgent",
