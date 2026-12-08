@@ -24,6 +24,17 @@ class Refused(Exception):
 
 REPO = Path(__file__).resolve().parents[2]
 N_TEST = 252
+MIN_SYNTHETIC_TEST = 10  # a synthetic dry run (all IDs SYN-) may use a smaller test split
+
+
+def test_size_ok(ids) -> bool:
+    """Real test splits have exactly N_TEST unique IDs; synthetic ones at least 10."""
+    ids = [str(i) for i in ids]
+    if len(set(ids)) != len(ids):
+        return False
+    if ids and all(i.startswith("SYN-") for i in ids):
+        return len(ids) >= MIN_SYNTHETIC_TEST
+    return len(ids) == N_TEST
 MODEL_NAME = "openai/gpt-oss-120b"
 WEIGHTS_REVISION = "b5c939de8f754692c1647ca79fbf85e8c1e70f8a"
 HARMONY_DATE = (2026, 7, 26)
