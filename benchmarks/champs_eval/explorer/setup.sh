@@ -42,7 +42,10 @@ fi
 echo "== 2/8 UW env"
 if [ ! -f "$UW_ENV/.ok" ]; then
     rm -rf "$UW_ENV" && python3 -m venv "$UW_ENV"
-    "$UW_ENV/bin/python" -m pip install --quiet -r "$UW_CODE_DIR/LLM-analysis/requirements-freeze.txt"
+    # --no-deps: UW's freeze is the exact set of installed versions, but it is not
+    # resolvable (langchain-text-splitters 0.2.4 wants langchain-core<0.3; core is 1.2.7).
+    # Install it as frozen rather than letting pip pick other versions.
+    "$UW_ENV/bin/python" -m pip install --quiet --no-deps -r "$UW_CODE_DIR/LLM-analysis/requirements-freeze.txt"
     touch "$UW_ENV/.ok"
 fi
 
@@ -89,7 +92,7 @@ for name in acme_edges icd10_nodes icd10_edges icd11_nodes icd11_edges who_va_no
 done
 
 echo "== 8/8 smoke imports"
-"$UW_ENV/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import champs_pipeline' \
-    "$UW_CODE_DIR/LLM-analysis/src"
+"$UW_ENV/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import run_pipeline' \
+    "$UW_CODE_DIR/LLM-analysis/src"  # pulls in agents.py (langgraph), torch and transformers
 "$CODA_ENV/bin/python" -c 'import coda, matplotlib'
 echo "Setup finished. Put the WEIGHTS_DIR line above into your config."
