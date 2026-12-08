@@ -8,7 +8,8 @@ scored when its results exist, and so are the reasoning arms, whose steps are
 also compared with those of reason_none. Pilot results are for debugging only.
 
 Cases in chain_cases.json's label_to_check are left out unless
---include-label-check is given.
+--include-label-check is given. TOG_CASES names the folder of the cases, as
+for run_benchmark.py.
 
 Usage
 -----
@@ -18,6 +19,7 @@ Usage
 import argparse
 import json
 import math
+import os
 import random
 import re
 import statistics
@@ -28,6 +30,9 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
+# The folder of cases.json and chain_cases.json, as in run_benchmark.py
+CASES_DIR = (HERE.parents[1] / os.environ["TOG_CASES"]).resolve() \
+    if os.environ.get("TOG_CASES") else HERE
 
 from coda.inference.tog.reasoning import (
     check_step,
@@ -730,9 +735,9 @@ def main():
     args = parser.parse_args()
 
     out = Path(args.out)
-    plan = json.loads((HERE / "chain_cases.json").read_text())
+    plan = json.loads((CASES_DIR / "chain_cases.json").read_text())
     excluded = [] if args.include_label_check else list(plan["label_to_check"])
-    cases = json.loads((HERE / "cases.json").read_text())
+    cases = json.loads((CASES_DIR / "cases.json").read_text())
     pilot = plan["pilot"]
     # The same ids and labels apply to the sparse versions
     test = [c for c in cases if c["case_id"] not in pilot

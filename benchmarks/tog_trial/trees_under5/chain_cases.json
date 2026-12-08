@@ -1,0 +1,32 @@
+{
+ "pilot": [],
+ "chain": [],
+ "label_to_check": {},
+ "lenient": {
+  "Perinatal asphyxia/hypoxia": [
+   "Neonatal encephalopathy"
+  ],
+  "Neonatal encephalopathy": [
+   "Perinatal asphyxia/hypoxia"
+  ],
+  "HIV": [
+   "HIV exposure"
+  ],
+  "Sickle cell disorders": [
+   "Anemias"
+  ],
+  "Malnutrition": [
+   "Other nutritional disorders"
+  ],
+  "Congenital birth defects": [
+   "Heart Diseases"
+  ],
+  "Congenital infection": [
+   "Neonatal sepsis"
+  ],
+  "Neonatal sepsis": [
+   "Congenital infection",
+   "Sepsis"
+  ]
+ }
+}

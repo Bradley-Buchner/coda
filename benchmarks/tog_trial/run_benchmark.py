@@ -26,6 +26,10 @@ to measure run-to-run noise. The original and sparse sets repeat the first
 three reasoning arms (reason_*_rep*). run_info.json and arm_runs.json record a
 fingerprint of the KG files, so arms of different KG versions don't mix.
 
+TOG_CASES names another folder of cases.json, chain_cases.json and, if it has
+a sparse set, cases_sparse.json (default: this folder), e.g. trees_under5 from
+make_trees_cases.py; run_info.json records which.
+
 A rerun skips saved results, so it can resume. Results with a failed LLM call are
 not saved: they are logged to <out>/failed_calls.jsonl and retried on a rerun. A
 run refuses to continue with other code or another model, or with uncommitted
@@ -46,6 +50,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -83,20 +88,29 @@ REPEATS = 2
 KG_FILES = ("acme_edges", "icd10_nodes", "icd10_edges", "icd11_nodes",
             "icd11_edges", "who_va_nodes", "who_va_edges", "probbase_nodes",
             "probbase_edges")
-RUN_FILES = ("run_benchmark.py", "cases.json", "cases_sparse.json",
-             "chain_cases.json")
+# The folder of the cases (TOG_CASES, relative to the repository root or
+# absolute; default this folder)
+CASES_DIR = (REPO_ROOT / os.environ["TOG_CASES"]).resolve() \
+    if os.environ.get("TOG_CASES") else HERE.resolve()
+CASE_FILES = tuple(name for name in ("cases.json", "cases_sparse.json",
+                                     "chain_cases.json")
+                   if name != "cases_sparse.json"
+                   or (CASES_DIR / name).exists())
+RUN_FILES = (HERE.resolve() / "run_benchmark.py",
+             *(CASES_DIR / name for name in CASE_FILES))
 
 
 def load_sets():
     """Return each set's cases: the pilot cases, the others, and their sparse
-    versions.
+    versions (none if the folder has no cases_sparse.json).
     """
-    cases = json.loads((HERE / "cases.json").read_text())
-    pilot = json.loads((HERE / "chain_cases.json").read_text())["pilot"]
+    cases = json.loads((CASES_DIR / "cases.json").read_text())
+    pilot = json.loads((CASES_DIR / "chain_cases.json").read_text())["pilot"]
+    sparse = CASES_DIR / "cases_sparse.json"
     return {
         "pilot": [c for c in cases if c["case_id"] in pilot],
         "original": [c for c in cases if c["case_id"] not in pilot],
-        "sparse": json.loads((HERE / "cases_sparse.json").read_text()),
+        "sparse": json.loads(sparse.read_text()) if sparse.exists() else [],
     }
 
 
@@ -196,18 +210,21 @@ def run_info(provider, model, allow_dirty):
         return subprocess.run(["git", *args], cwd=REPO_ROOT, check=True,
                               capture_output=True, text=True).stdout.strip()
 
-    tracked = git("ls-files", "benchmarks/tog_trial").splitlines()
+    tracked = git("ls-files", "benchmarks").splitlines()
     dirty = bool(git("status", "--porcelain", "--untracked-files=no")) \
         or bool(git("ls-files", "--others", "--exclude-standard", "src")) \
-        or any(f"benchmarks/tog_trial/{name}" not in tracked
-               for name in RUN_FILES)
+        or any(path.relative_to(REPO_ROOT.resolve()).as_posix() not in tracked
+               for path in RUN_FILES)
     if dirty and not allow_dirty:
         sys.exit("Commit your changes first, so that the results record the "
                  "code that made them.")
     kg = {name: hashlib.sha256((KG_BASE / f"{name}.tsv.gz").read_bytes())
           .hexdigest()[:12] for name in KG_FILES}
-    return {"commit": git("rev-parse", "HEAD"), "dirty": dirty,
+    info = {"commit": git("rev-parse", "HEAD"), "dirty": dirty,
             "provider": provider, "model": model, "kg": kg}
+    if CASES_DIR != HERE.resolve():  # the original cases record no folder
+        info["cases"] = CASES_DIR.relative_to(REPO_ROOT.resolve()).as_posix()
+    return info
 
 
 async def main():
