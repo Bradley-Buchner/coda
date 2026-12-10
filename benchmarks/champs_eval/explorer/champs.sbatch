@@ -102,8 +102,14 @@ serve_vllm() {
     # model's whole cache folder and serve the snapshot inside it
     [ "$(basename "$WEIGHTS_DIR")" = b5c939de8f754692c1647ca79fbf85e8c1e70f8a ] \
         && [ -f "$WEIGHTS_DIR/config.json" ] || refuse "WEIGHTS_DIR is not the pinned snapshot"
+    # v0.32.0-cu129 ships a CUDA 13 torchcodec (vllm#63121), and vllm/multimodal/media/audio.py
+    # catches its ImportError but not the OSError it raises (fixed after v0.32.0, vllm#61090).
+    # Text-only serving needs no torchcodec, so a stub that raises ImportError stands in for it.
+    mkdir -p "$C/tc_stub/torchcodec"
+    printf 'raise ImportError("torchcodec disabled, see vllm#63121")\n' > "$C/tc_stub/torchcodec/__init__.py"
     apptainer exec --nv --cleanenv --home "$C/home" \
         --bind "$(cd "$WEIGHTS_DIR/../.." && pwd -P):/model:ro,$TIKTOKEN_DIR:/tiktoken:ro,$C" \
+        --bind "$C/tc_stub/torchcodec:/usr/local/lib/python3.12/dist-packages/torchcodec:ro" \
         "$VLLM_IMAGE" vllm serve "/model/snapshots/$(basename "$WEIGHTS_DIR")" \
         --served-model-name gpt-oss-120b --host 127.0.0.1 --port "$port" \
         --disable-uvicorn-access-log 3>&- &
